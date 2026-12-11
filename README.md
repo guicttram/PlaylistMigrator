@@ -23,8 +23,8 @@ Spotify ──export──▶ DuckDB (PENDING) ──migrate──▶ YouTube Mu
 ## Installation
 
 ```bash
-git clone <your-repo-url> cli-migrator
-cd cli-migrator
+git clone https://github.com/guicttram/PlaylistMigrator.git
+cd PlaylistMigrator
 uv sync
 ```
 
