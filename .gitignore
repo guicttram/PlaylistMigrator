@@ -1,0 +1,46 @@
+# --- secrets and credentials (never commit) ---
+.env
+.env.*
+!.env.example
+browser.json
+browser*.json
+oauth.json
+headers.txt
+*headers*.txt
+.cache
+.cache-*
+*.pem
+*.key
+*.p12
+secrets*
+credentials*
+
+# --- local state and data ---
+*.duckdb
+*.duckdb.wal
+*.db
+*.sqlite
+data/*
+!data/.gitkeep
+*.csv
+*.log
+
+# --- python ---
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.coverage
+htmlcov/
+.ruff_cache/
+.mypy_cache/
+
+# --- editors / OS / tooling ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

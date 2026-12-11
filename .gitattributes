@@ -1,0 +1,13 @@
+# Normalize line endings: LF in the repository and in working trees (Windows, Linux, WSL).
+* text=auto eol=lf
+
+# Windows scripts keep CRLF if ever added
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Lock file: do not diff/merge line by line
+uv.lock -diff linguist-generated
+
+# Binary data must never be touched (they are git-ignored anyway)
+*.duckdb binary

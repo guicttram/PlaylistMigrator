@@ -1,0 +1,257 @@
+# cli-migrator — Spotify → YouTube Music
+
+Command-line tool that copies your Spotify playlists to YouTube Music.
+
+- Reads playlists and tracks through the **official Spotify API** (no scraping).
+- Finds each track on YouTube Music: official songs first, then the album page, then (optionally) video audio.
+- Creates the playlist on YouTube Music and adds the tracks in batches.
+- Stores the full state of every track in a local **DuckDB** file, so every command is **safe to re-run** and you can see exactly what was added, what is missing and why.
+
+```
+Spotify ──export──▶ DuckDB (PENDING) ──migrate──▶ YouTube Music playlist
+                         │                              ▲
+                         └── NOT_FOUND ──retry-missing──┘
+```
+
+## Requirements
+
+- Python 3.11+ and [uv](https://docs.astral.sh/uv/) (or plain `pip`).
+- A Spotify account and a free Spotify developer app (client ID and secret).
+- A YouTube Music account, logged in on a desktop browser (Chrome, Edge or Firefox).
+- Works on Windows, Linux and WSL. Examples use PowerShell-friendly commands; on Linux/macOS replace `copy` with `cp`.
+
+## Installation
+
+```bash
+git clone <your-repo-url> cli-migrator
+cd cli-migrator
+uv sync
+```
+
+No `uv`? Use `python -m venv .venv`, activate it, then `pip install -e . pytest`, and run `cli-migrator ...` instead of `uv run cli-migrator ...`.
+
+## First-time setup
+
+You do this once. It takes about 10 minutes.
+
+### 1. Create a Spotify app
+
+1. Open the [Spotify developer dashboard](https://developer.spotify.com/dashboard) and click **Create app**.
+2. Give it any name and description.
+3. In **Redirect URIs**, add exactly `http://127.0.0.1:8888/callback` and save. (Use `127.0.0.1`, not `localhost`.)
+4. Open the app's **Settings** and copy the **Client ID** and **Client secret**.
+
+### 2. Create your `.env`
+
+```powershell
+copy .env.example .env      # Linux/macOS: cp .env.example .env
+```
+
+Edit `.env`:
+
+```
+SPOTIPY_CLIENT_ID=<your client id>
+SPOTIPY_CLIENT_SECRET=<your client secret>
+SPOTIPY_REDIRECT_URI=http://127.0.0.1:8888/callback
+YTMUSIC_AUTH_FILE=browser.json
+MIGRATION_DB=data/migration.duckdb
+```
+
+The redirect URI must match the one registered in the dashboard character for character.
+
+### 3. Authenticate with YouTube Music
+
+YouTube Music has no public login flow for this, so the tool reuses your browser session through a headers file.
+
+1. In your browser, open <https://music.youtube.com> and make sure you are **logged in**.
+2. Press **F12** to open DevTools and go to the **Network** tab.
+3. Click around the site (for example **Library**) so requests appear. In the filter box type `browse`, or `youtubei` if nothing shows up.
+4. Click a request whose method is **POST**, open its **Headers** tab and copy all **Request Headers**.
+   - Firefox: right-click the request → **Copy → Copy Request Headers**.
+5. Clean the text before pasting. **Delete** the first line (`POST /youtubei/v1/browse... HTTP/...`) and the lines for these headers: `content-encoding`, `accept-encoding`, `content-type`, `connection`, `alt-used`, `priority`. Keep `cookie`, `authorization` and `x-goog-authuser`.
+6. Run the setup command and paste the cleaned headers:
+   ```powershell
+   uv run ytmusicapi browser
+   ```
+   Finish the paste with **Ctrl+Z then Enter** (Windows) or **Ctrl+D** (Linux/WSL).
+7. A `browser.json` file is created in the current folder.
+
+> If searches later fail with `Expecting value: line 1 column 1 (char 0)`, the file still has a bad header or the session expired. Repeat this step.
+
+### 4. Check that everything works
+
+```powershell
+uv run python -c "from ytmusicapi import YTMusic; print(YTMusic('browser.json').search('Blinding Lights', filter='songs', limit=1)[0]['title'])"
+uv run cli-migrator playlists
+```
+
+- The first command should print a song title. If not, redo step 3.
+- The second opens your browser once so you can **authorize Spotify**, then lists your playlists. The login is cached in `.cache-spotify`.
+
+> **Never commit or share** `.env`, `browser.json` or `.cache-spotify`: they contain your credentials and session cookies. They are already in `.gitignore`.
+
+## Your first migration
+
+Start with a small playlist (10–30 tracks).
+
+```powershell
+# 1. Copy the exact name of the playlist from the list
+uv run cli-migrator playlists
+
+# 2. Spotify -> DuckDB (nothing is sent to YouTube Music yet)
+uv run cli-migrator export -n "Playlist Name"
+uv run cli-migrator status -n "Playlist Name"        # every track should be PENDING
+
+# 3. Search on YouTube Music, create the playlist (private) and add the tracks
+uv run cli-migrator migrate -n "Playlist Name"
+
+# 4. See the result and what was not found
+uv run cli-migrator status -n "Playlist Name"
+uv run cli-migrator missing -n "Playlist Name"
+
+# 5. Optional: try again, now also accepting video audio
+uv run cli-migrator retry-missing -n "Playlist Name" --allow-video-audio
+```
+
+While `migrate` runs, one line per track is printed:
+
+```
+  ✓ [3/40] #3 Luan Santana - Promete  ->  Promete (Ao Vivo) (SONG, 0.99)
+  ✗ [4/40] #4 Some Artist - Some Song  ->  NOT FOUND
+  + #3 Luan Santana - Promete
+  = #132 Paradise City  (already in the playlist, skipped)
+```
+
+- `✓` / `✗`: search result (`[position in this run]`, `#` = position in the Spotify playlist), with the YouTube Music title, how it was matched (`SONG` or `VIDEO_AUDIO`) and the confidence score.
+- `+`: track added to the YouTube Music playlist.
+- `=`: the same song was already in the playlist, so it was skipped.
+- `!`: an error on one track; the run continues with the others.
+
+Then open YouTube Music → **Library → Playlists** and check the new (private) playlist. Expect about 1–2 seconds per track.
+
+Migrating more playlists later is just steps 1–5 again; the setup is not repeated. Running a command twice is harmless: tracks already `ADDED` are never sent again and the YouTube Music playlist is not created twice.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `playlists` | Lists your Spotify playlists (name, ID, track count). Use it to copy the exact name for `-n`. |
+| `export` | Reads Spotify (paginated) and upserts playlists and tracks into DuckDB. `--reprocess` reopens MATCHED/NOT_FOUND tracks as PENDING (ADDED is never touched). |
+| `migrate` | Searches PENDING tracks, creates the playlist if it does not exist yet, adds tracks in batches of 50. |
+| `retry-missing` | Re-evaluates NOT_FOUND and PENDING tracks (optionally with the video fallback) and adds the new matches. |
+| `status` | Table: total, SONG, VIDEO_AUDIO, ADDED, NOT_FOUND, PENDING. |
+| `missing` | Lists the NOT_FOUND tracks (name, artists, album). `--errors` also lists tracks with a recorded error. |
+
+Run them as `uv run cli-migrator <command> [options]`.
+
+**Filters** (`export`, `migrate`, `retry-missing`, `status`, `missing`): `--name/-n` and `--id/-i`, repeatable; using both is a union; no filter means all playlists. **`export` without a filter exports every playlist in your account.**
+
+**Other options**
+- `--db path.duckdb` (or `MIGRATION_DB` in `.env`): database file.
+- `--allow-video-audio` (`migrate`, `retry-missing`): fall back to video audio when no song or album match exists. Off by default.
+- `--batch-size` (default 50) and `--privacy PRIVATE|UNLISTED|PUBLIC` (default `PRIVATE`): for `migrate` and `retry-missing`.
+
+**Track statuses:** `PENDING` (exported, not searched) → `MATCHED` (found, not yet added) or `NOT_FOUND` → `ADDED`. `match_source` tells how it was found: `SONG` or `VIDEO_AUDIO`.
+
+## Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| `Expecting value: line 1 column 1 (char 0)` | Invalid or expired `browser.json` (YouTube answers HTTP 400/HTML). Regenerate it following setup step 3, removing the listed headers before pasting. |
+| "No playlist matches the given filters" | The name differs from Spotify (accents and typos matter; case and surrounding spaces do not). Run `playlists`, or use `--id`. |
+| `INVALID_CLIENT` / redirect URI error from Spotify | The redirect URI in `.env` and in the dashboard must be identical (`http://127.0.0.1:8888/callback`). |
+| "File is already open in …" (DuckDB) | Another process (a running command, DB client or the DuckDB CLI) holds the database. Close it. |
+| Tracks with `error_message` and status `PENDING` | Temporary error; run `migrate` again. |
+| Tracks `NOT_FOUND` | Run `retry-missing --allow-video-audio`. YouTube Music search results vary between calls, so a second pass often finds more. What remains had no confident match: add it by hand on YouTube Music. |
+| Spotify opens no browser (WSL/headless) | Copy the URL printed in the terminal into any browser; after authorizing, paste the redirect URL back into the terminal. |
+
+## Tests
+`uv run pytest` (matcher, DuckDB/idempotency and an end-to-end flow with a fake YT Music client — no network).
+
+## Design decisions
+- **Video fallback is off by default.** It only runs with `--allow-video-audio`, and only when both `songs` and the album lookup found nothing. It rejects duration differences above 15 s and terms such as live/mix/karaoke/full album/"N hours" (unless already in the original title), requires the artist in the channel/title, and favors "audio" and "- Topic" channels.
+- **Songs:** title similarity (≥ 0.75), artist similarity (≥ 0.70) and duration within ±5 s.
+- **Name normalization:** track names are reduced to plain words (lowercase, no accents, apostrophes dropped, every other special character becomes a space, single spaces between words), e.g. `Wouldn't Change a Thing - From "Camp Rock 2"` → `wouldnt change a thing from camp rock 2`. The same normalization is applied to YT Music titles, and the name part matches when the word strings are equal (also after dropping `(...)`, `feat.` and ` - suffix` parts).
+- **Query variants:** YT Music ranks differently per phrasing, so `songs` is searched with up to three queries before giving up: `artist + name words`, `name words only`, and the raw Spotify text.
+- **Album lookup:** if `songs` finds nothing, the album is searched (`filter=albums`, title similarity ≥ 0.85 and matching artist), opened, and its tracks are scored with the same rules. YT Music search sometimes never returns a track that its album page lists. Results count as `SONG`. Costs 2 extra calls per unmatched track (cached per album).
+- **Idempotency:** upsert by `(playlist, track_order)`. If the track at a position changed on Spotify its state goes back to PENDING; if it is the same track, `yt_video_id`/`match_source`/`status` are preserved.
+- **Errors** are stored per track in `error_message`; a failed batch is retried track by track.
+- Local files are stored (no `spotify_track_id`) and searched by name/artist; null items and episodes are skipped.
+
+## Querying DuckDB
+
+The database is the file `data/migration.duckdb` (or `MIGRATION_DB`). Close other processes using the file first: DuckDB allows only one writing process at a time.
+
+### Tables
+
+**`playlists`** — one row per Spotify playlist.
+
+| Column | Meaning |
+|---|---|
+| `spotify_playlist_id` (PK) | Spotify playlist ID |
+| `name`, `description` | Name and description |
+| `yt_playlist_id` | ID of the YT Music playlist (`NULL` until created) |
+| `exported_at` / `migrated_at` | Last `export` / last successful add |
+| `created_at`, `updated_at` | Bookkeeping |
+
+**`playlist_tracks`** — one row per track, key `(spotify_playlist_id, track_order)`.
+
+| Column | Meaning |
+|---|---|
+| `track_order` | Position in the playlist (0-based) |
+| `spotify_track_id` | Track ID (`NULL` for local files) |
+| `track_name`, `artists_json`, `album_name`, `duration_ms` | Spotify metadata (`artists_json` is a JSON array) |
+| `yt_video_id` | Video/track chosen on YT Music |
+| `match_source` | `NONE`, `SONG` or `VIDEO_AUDIO` |
+| `status` | `PENDING` → `MATCHED` / `NOT_FOUND` → `ADDED` |
+| `error_message` | Last error for the track, if any |
+
+### How to query
+
+With the project's Python (nothing to install beyond `uv sync`):
+
+```powershell
+uv run python -c "import duckdb; duckdb.connect('data/migration.duckdb', read_only=True).sql('SELECT status, count(*) FROM playlist_tracks GROUP BY 1').show()"
+```
+
+Or with the DuckDB CLI, if installed (https://duckdb.org/docs/installation): `duckdb data/migration.duckdb -readonly`, then type SQL.
+
+### Useful queries
+
+```sql
+-- playlists and whether they were created on YT Music
+SELECT name, yt_playlist_id, exported_at, migrated_at FROM playlists;
+
+-- count by status
+SELECT status, match_source, count(*) AS n FROM playlist_tracks GROUP BY ALL ORDER BY n DESC;
+
+-- NOT_FOUND tracks of one playlist
+SELECT t.track_order, t.track_name, t.artists_json, t.album_name
+FROM playlist_tracks t JOIN playlists p USING (spotify_playlist_id)
+WHERE p.name = 'Playlist Name' AND t.status = 'NOT_FOUND'
+ORDER BY t.track_order;
+
+-- tracks with a recorded error
+SELECT track_name, status, error_message FROM playlist_tracks WHERE error_message IS NOT NULL;
+
+-- tracks accepted via the video fallback (worth a manual check)
+SELECT track_name, artists_json, 'https://music.youtube.com/watch?v=' || yt_video_id AS link
+FROM playlist_tracks WHERE match_source = 'VIDEO_AUDIO';
+
+-- artists (expanding the JSON)
+SELECT track_name, unnest(from_json(artists_json, '["VARCHAR"]')) AS artist FROM playlist_tracks LIMIT 20;
+
+-- export to CSV
+COPY (SELECT * FROM playlist_tracks) TO 'tracks.csv' (HEADER, DELIMITER ',');
+```
+
+To fix a state by hand, e.g. reopen one track for a new search (with the database closed to other commands):
+
+```sql
+UPDATE playlist_tracks SET status='PENDING', match_source='NONE', yt_video_id=NULL, error_message=NULL
+WHERE spotify_playlist_id='<id>' AND track_order=12 AND status <> 'ADDED';
+```
+
+## License
+
+[MIT](LICENSE)
