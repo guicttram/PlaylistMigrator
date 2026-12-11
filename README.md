@@ -254,4 +254,6 @@ WHERE spotify_playlist_id='<id>' AND track_order=12 AND status <> 'ADDED';
 
 ## License
 
-[MIT](LICENSE)
+[PolyForm Noncommercial 1.0.0](LICENSE). You may use, study, modify and share this software for **noncommercial purposes** (personal use, hobby projects, research, education). **You may not sell it, or use it to build or run something that is sold or used commercially.** For any commercial use, contact the author for a separate license.
+
+This is a source-available license, not an OSI-approved open-source one.

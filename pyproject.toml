@@ -3,7 +3,7 @@ name = "cli-migrator"
 version = "0.1.0"
 description = "Migrates Spotify playlists to YouTube Music, tracking state in DuckDB"
 requires-python = ">=3.11"
-license = "MIT"
+license = "PolyForm-Noncommercial-1.0.0"
 license-files = ["LICENSE"]
 dependencies = [
     "duckdb>=1.0",
