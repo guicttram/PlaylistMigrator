@@ -65,3 +65,16 @@ def iter_tracks(sp: spotipy.Spotify, playlist_id: str) -> Iterator[dict]:
             if track:
                 yield track
         page = sp.next(page) if page.get("next") else None
+
+
+class SpotifySource:
+    label = "Spotify"
+
+    def __init__(self) -> None:
+        self._sp = make_client()
+
+    def iter_playlists(self) -> Iterator[dict]:
+        return iter_playlists(self._sp)
+
+    def iter_tracks(self, playlist_id: str) -> Iterator[dict]:
+        return iter_tracks(self._sp, playlist_id)

@@ -7,12 +7,16 @@ from pathlib import Path
 
 from ytmusicapi import YTMusic
 
+from ..matching import Match, Track
+from .base import DuplicateTrackError
+from .ytmusic_search import find_match
+
 
 class YTError(RuntimeError):
     pass
 
 
-class YTDuplicateError(YTError):
+class YTDuplicateError(YTError, DuplicateTrackError):
     """YT Music refused the add because the track is already in the playlist."""
 
 
@@ -75,3 +79,23 @@ class YTMusicClient:
             if "already in the playlist" in json.dumps(res):
                 raise YTDuplicateError("track is already in the playlist")
             raise YTError(f"add_playlist_items returned {res.get('status')}")
+
+
+class YTMusicDestination:
+    label = "YT Music"
+
+    def __init__(self, client: YTMusicClient, *, allow_video_audio: bool = False):
+        self._client = client
+        self._allow_video_audio = allow_video_audio
+
+    def find_match(self, track: Track) -> Match | None:
+        return find_match(self._client, track, audio_only_from_video=self._allow_video_audio)
+
+    def create_playlist(self, name: str, description: str | None, privacy: str) -> str:
+        return self._client.create_playlist(name, description, privacy)
+
+    def playlist_track_ids(self, playlist_id: str) -> set[str]:
+        return self._client.playlist_video_ids(playlist_id)
+
+    def add_tracks(self, playlist_id: str, track_ids: list[str]) -> None:
+        self._client.add_videos(playlist_id, track_ids)

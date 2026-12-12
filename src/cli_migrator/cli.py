@@ -63,9 +63,9 @@ def _print_summary(rows: list[dict]) -> None:
 @app.command()
 def playlists() -> None:
     """List your Spotify playlists (name, ID, track count)."""
-    from . import spotify_client as sc
+    from .providers.spotify import SpotifySource
 
-    items = sorted(sc.iter_playlists(sc.make_client()), key=lambda p: p["name"].lower())
+    items = sorted(SpotifySource().iter_playlists(), key=lambda p: p["name"].lower())
     table = Table(title=f"Spotify playlists ({len(items)})")
     table.add_column("Name")
     table.add_column("ID")
@@ -86,17 +86,17 @@ def export(
     ] = False,
 ) -> None:
     """Extract playlists and tracks from Spotify into DuckDB (idempotent)."""
-    from . import spotify_client as sc
+    from .providers.spotify import SpotifySource
 
     database = _db(db)
-    sp = sc.make_client()
-    selected = select_playlists(sc.iter_playlists(sp), names or [], ids or [], id_key="id")
+    source = SpotifySource()
+    selected = select_playlists(source.iter_playlists(), names or [], ids or [], id_key="id")
     if not selected:
         console.print("[yellow]No playlist matches the given filters.[/yellow]")
         raise typer.Exit(1)
     for pl in selected:
         try:
-            tracks = list(sc.iter_tracks(sp, pl["id"]))
+            tracks = list(source.iter_tracks(pl["id"]))
             database.upsert_playlist_with_tracks(pl, tracks)
             reopened = database.reprocess(pl["id"]) if reprocess else 0
             extra = f", {reopened} reopened" if reprocess else ""
@@ -108,19 +108,20 @@ def export(
 
 def _run(db, names, ids, allow_video_audio, batch_size, privacy, retry) -> None:
     from .service import process_playlist
-    from .ytmusic_client import YTMusicClient
+    from .providers.ytmusic import YTMusicClient, YTMusicDestination
 
     database = _db(db)
     selected = select_playlists(database.list_playlists(), names or [], ids or [])
     if not selected:
         console.print("[yellow]No playlist in the database matches the filters (run `export` first).[/yellow]")
         raise typer.Exit(1)
-    yt = YTMusicClient(os.getenv("YTMUSIC_AUTH_FILE", "browser.json"))
+    client = YTMusicClient(os.getenv("YTMUSIC_AUTH_FILE", "browser.json"))
+    dest = YTMusicDestination(client, allow_video_audio=allow_video_audio)
     for pl in selected:
         console.print(f"[bold]{pl['name']}[/bold]")
         try:
             process_playlist(
-                database, yt, pl, retry_not_found=retry, allow_video_audio=allow_video_audio,
+                database, dest, pl, retry_not_found=retry,
                 batch_size=batch_size, privacy=privacy.upper(),
                 log=lambda msg: console.print(escape(msg), highlight=False),
             )

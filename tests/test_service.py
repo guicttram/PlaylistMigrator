@@ -1,6 +1,6 @@
 from cli_migrator.db import Database
 from cli_migrator.service import process_playlist
-from cli_migrator.ytmusic_client import YTDuplicateError
+from cli_migrator.providers.ytmusic import YTDuplicateError, YTMusicDestination
 
 
 class FakeYT:
@@ -23,6 +23,11 @@ class FakeYT:
         self.added.append(list(ids))
 
 
+def run(db, yt, pid, *, retry=False, log=lambda m: None):
+    process_playlist(db, YTMusicDestination(yt), db.get_playlist(pid), retry_not_found=retry,
+                     batch_size=50, privacy="PRIVATE", log=log)
+
+
 def test_end_to_end():
     db = Database(":memory:")
     db.upsert_playlist_with_tracks(
@@ -31,11 +36,10 @@ def test_end_to_end():
          {"id": "2", "name": "Nope", "artists": ["Y"], "album": None, "duration_ms": 1000}],
     )
     yt = FakeYT()
-    kw = dict(allow_video_audio=False, batch_size=50, privacy="PRIVATE", log=lambda m: None)
-    process_playlist(db, yt, db.get_playlist("p"), retry_not_found=False, **kw)
+    run(db, yt, "p")
     s = db.summary()[0]
     assert (s["added"], s["not_found"], s["song"]) == (1, 1, 1) and yt.created == 1
-    process_playlist(db, yt, db.get_playlist("p"), retry_not_found=True, **kw)
+    run(db, yt, "p", retry=True)
     assert yt.created == 1 and yt.added == [["v1"]]  # nothing duplicated
 
 
@@ -44,8 +48,7 @@ def test_repeated_track_and_video_already_in_playlist_do_not_fail_the_batch():
     song = {"id": "1", "name": "Found", "artists": ["X"], "album": None, "duration_ms": 1000}
     db.upsert_playlist_with_tracks({"id": "p", "name": "P", "description": None}, [song, song])
     yt = FakeYT()
-    kw = dict(allow_video_audio=False, batch_size=50, privacy="PRIVATE", log=lambda m: None)
-    process_playlist(db, yt, db.get_playlist("p"), retry_not_found=False, **kw)
+    run(db, yt, "p")
     assert yt.added == [["v1"]]  # sent once, in one call
     s = db.summary()[0]
     assert s["added"] == 2 and s["pending"] == 0
@@ -54,7 +57,7 @@ def test_repeated_track_and_video_already_in_playlist_do_not_fail_the_batch():
     db.upsert_playlist_with_tracks({"id": "q", "name": "Q", "description": None}, [song])
     db.set_yt_playlist("q", "YTQ")
     yt.remote = {"v1"}
-    process_playlist(db, yt, db.get_playlist("q"), retry_not_found=False, **kw)
+    run(db, yt, "q")
     assert yt.added == [["v1"]]  # nothing new was sent
     assert db.summary("q")[0]["added"] == 1
 
@@ -71,8 +74,7 @@ def test_song_already_present_under_another_video_id_is_marked_added():
         {"id": "p", "name": "P", "description": None},
         [{"id": "1", "name": "Found", "artists": ["X"], "album": None, "duration_ms": 1000}],
     )
-    process_playlist(db, DupYT(), db.get_playlist("p"), retry_not_found=False,
-                     allow_video_audio=False, batch_size=50, privacy="PRIVATE", log=lambda m: None)
+    run(db, DupYT(), "p")
     s = db.summary()[0]
     assert s["added"] == 1 and s["pending"] == 0
 
@@ -85,7 +87,6 @@ def test_progress_is_logged_per_track():
          {"id": "2", "name": "Nope", "artists": ["Y"], "album": None, "duration_ms": 1000}],
     )
     lines = []
-    process_playlist(db, FakeYT(), db.get_playlist("p"), retry_not_found=False,
-                     allow_video_audio=False, batch_size=50, privacy="PRIVATE", log=lines.append)
+    run(db, FakeYT(), "p", log=lines.append)
     text = "\n".join(lines)
     assert "[1/2]" in text and "X - Found" in text and "NOT FOUND" in text and "+ #1 X - Found" in text
