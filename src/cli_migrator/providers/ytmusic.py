@@ -21,6 +21,20 @@ class YTError(RuntimeError):
     pass
 
 
+class YTAuthError(YTError):
+    """The session in the auth file is no longer accepted."""
+
+
+AUTH_HINT = "run `cli-migrator browser-auth-setup` to log in again"
+
+
+def _is_auth_failure(e: Exception) -> bool:
+    # an expired session gets an HTTP error, an HTML page, or an answer lacking the expected keys
+    return isinstance(e, (json.JSONDecodeError, KeyError)) or any(
+        f"HTTP {code}" in str(e) for code in (400, 401, 403)
+    )
+
+
 class YTDuplicateError(YTError, DuplicateTrackError):
     """YT Music refused the add because the track is already in the playlist."""
 
@@ -31,7 +45,7 @@ class YTMusicClient:
         if not path.exists():
             raise YTError(
                 f"Auth file '{path}' not found. "
-                "Generate it with `ytmusicapi browser` (see the README)."
+                "Create it with `cli-migrator browser-auth-setup` (see the README)."
             )
         self._yt = YTMusic(str(path))
         self._cache: dict[tuple, object] = {}  # tracks of one album share the same lookups
@@ -41,8 +55,10 @@ class YTMusicClient:
         for attempt in range(3):
             try:
                 return fn(*args, **kwargs)
-            except Exception:
+            except Exception as e:
                 if attempt == 2:
+                    if _is_auth_failure(e):
+                        raise YTAuthError(f"YT Music refused the request; if the session expired, {AUTH_HINT}") from e
                     raise
                 time.sleep(1.5 * (attempt + 1))
 

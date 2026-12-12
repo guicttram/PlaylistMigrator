@@ -1,7 +1,8 @@
-"""CLI: playlists | export | migrate | retry-missing | status | missing."""
+"""CLI: browser-auth-setup | playlists | export | migrate | retry-missing | status | missing."""
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -68,10 +69,14 @@ def _db(path: Path | None, source: str, destination: str) -> Database:
     return Database(path or DEFAULT_DB, source, destination)
 
 
+def _auth_file() -> str:
+    return os.getenv("YTMUSIC_AUTH_FILE", "browser.json")
+
+
 def _ytmusic_client():
     from .providers.ytmusic import YTMusicClient
 
-    return YTMusicClient(os.getenv("YTMUSIC_AUTH_FILE", "browser.json"))
+    return YTMusicClient(_auth_file())
 
 
 def _source_class(name: str):
@@ -114,6 +119,38 @@ def _print_summary(rows: list[dict]) -> None:
         table.add_section()
         table.add_row("TOTAL", *(str(sum(r[k] for r in rows)) for _, k in columns))
     console.print(table)
+
+
+@app.command("browser-auth-setup")
+def browser_auth_setup(
+    file: Annotated[
+        Optional[Path],
+        typer.Option("--file", help="Read the copied headers from this file instead of pasting."),
+    ] = None,
+) -> None:
+    """Log in to YT Music with request headers copied from your browser (writes browser.json)."""
+    from .providers.ytmusic_auth import write_auth_file
+
+    target = _auth_file()
+    if file:
+        raw = file.read_text(encoding="utf-8-sig")
+    else:
+        end = "Enter, Ctrl+Z, Enter" if os.name == "nt" else "Ctrl+D"
+        console.print(
+            "On music.youtube.com (logged in): F12 > Network > click a POST request to 'browse' "
+            f"> copy its request headers.\nPaste them here as they are, then press {end}."
+        )
+        raw = sys.stdin.read()
+    try:
+        account = write_auth_file(raw, target)
+    except Exception as e:  # the library's messages may quote headers: show only the first line
+        reason = (str(e).splitlines() or [type(e).__name__])[0][:200]
+        console.print(f"[red]✗ Login failed: {escape(reason)}[/red]")
+        console.print(f"{escape(target)} was not changed. Copy the headers again and retry.")
+        raise typer.Exit(1)
+    console.print(f"[green]✓ Logged in as {escape(account)}. Saved to {escape(target)}.[/green]")
+    if file:
+        console.print(f"[yellow]Delete {escape(str(file))}: it holds your session cookies.[/yellow]")
 
 
 @app.command()

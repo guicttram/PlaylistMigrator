@@ -2,15 +2,16 @@
 
 Command-line tool that copies playlists between Spotify and YouTube Music. Spotify → YouTube Music is the default; see [the other direction](#youtube-music--spotify).
 
-- Reads playlists and tracks through the **official Spotify API** (no scraping).
-- Finds each track on YouTube Music: official songs first, then the album page, then (optionally) video audio.
-- Creates the playlist on YouTube Music and adds the tracks in batches.
+- Uses the **official Spotify API** (no scraping) to read and write playlists.
+- To YouTube Music: finds each track among official songs first, then the album page, then (optionally) video audio.
+- To Spotify: searches official YouTube Music songs; videos are listed for you to add by hand.
+- Creates the playlist at the destination and adds the tracks in batches.
 - Stores the full state of every track in a local **DuckDB** file, so every command is **safe to re-run** and you can see exactly what was added, what is missing and why.
 
 ```
-Spotify ──export──▶ DuckDB (PENDING) ──migrate──▶ YouTube Music playlist
-                         │                              ▲
-                         └── NOT_FOUND ──retry-missing──┘
+source app ──export──▶ DuckDB (PENDING) ──migrate──▶ destination playlist
+                            │                              ▲
+                            └── NOT_FOUND ──retry-missing──┘
 ```
 
 ## Requirements
@@ -61,22 +62,22 @@ The redirect URI must match the one registered in the dashboard character for ch
 
 ### 3. Authenticate with YouTube Music
 
-YouTube Music has no public login flow for this, so the tool reuses your browser session through a headers file.
+YouTube Music has no public login flow for this, so the tool reuses your browser session through the headers of one request.
 
 1. In your browser, open <https://music.youtube.com> and make sure you are **logged in**.
 2. Press **F12** to open DevTools and go to the **Network** tab.
 3. Click around the site (for example **Library**) so requests appear. In the filter box type `browse`, or `youtubei` if nothing shows up.
 4. Click a request whose method is **POST**, open its **Headers** tab and copy all **Request Headers**.
    - Firefox: right-click the request → **Copy → Copy Request Headers**.
-5. Clean the text before pasting. **Delete** the first line (`POST /youtubei/v1/browse... HTTP/...`) and the lines for these headers: `content-encoding`, `accept-encoding`, `content-type`, `connection`, `alt-used`, `priority`. Keep `cookie`, `authorization` and `x-goog-authuser`.
-6. Run the setup command and paste the cleaned headers:
+5. Run the command and paste the headers as they are:
    ```powershell
-   uv run ytmusicapi browser
+   uv run cli-migrator browser-auth-setup
    ```
-   Finish the paste with **Ctrl+Z then Enter** (Windows) or **Ctrl+D** (Linux/WSL).
-7. A `browser.json` file is created in the current folder.
+   Finish the paste with **Enter, Ctrl+Z, Enter** (Windows) or **Ctrl+D** (Linux/WSL).
 
-> If searches later fail with `Expecting value: line 1 column 1 (char 0)`, the file still has a bad header or the session expired. Repeat this step.
+The command removes the headers that break requests, checks that the login works and only then writes `browser.json` (or `YTMUSIC_AUTH_FILE`). If pasting into your terminal is a problem, save the headers to a text file, use `browser-auth-setup --file headers.txt` and delete that file afterwards.
+
+> When the session expires (errors asking you to log in again), repeat these steps.
 
 ### 4. Check that everything works
 
@@ -139,7 +140,9 @@ The same commands, with `--from ytmusic` to read and `--to spotify` to write:
 uv run cli-migrator playlists --from ytmusic
 uv run cli-migrator export --from ytmusic -n "Playlist Name"
 uv run cli-migrator migrate --to spotify -n "Playlist Name"
+uv run cli-migrator status --to spotify -n "Playlist Name"
 uv run cli-migrator missing --to spotify -n "Playlist Name"
+uv run cli-migrator retry-missing --to spotify -n "Playlist Name"   # optional second pass
 ```
 
 The first `migrate --to spotify` opens your browser again: writing playlists needs extra Spotify permissions (`playlist-modify-private`, `playlist-modify-public`).
@@ -152,6 +155,7 @@ If Spotify's rate limit is reached, the run stops with a message and keeps its p
 
 | Command | What it does |
 |---|---|
+| `browser-auth-setup` | Logs in to YouTube Music from headers copied from your browser (setup step 3). |
 | `playlists` | Lists your playlists on Spotify, or on the app given by `--from` (name, ID, track count). Use it to copy the exact name for `-n`. |
 | `export` | Reads the source app and upserts playlists and tracks into DuckDB. `--reprocess` reopens MATCHED/NOT_FOUND tracks as PENDING (ADDED is never touched). |
 | `migrate` | Searches PENDING tracks, creates the playlist if it does not exist yet, adds tracks in batches of 50. |
@@ -159,15 +163,25 @@ If Spotify's rate limit is reached, the run stops with a message and keeps its p
 | `status` | Table: total, SONG, VIDEO_AUDIO, ADDED, NOT_FOUND, PENDING (and MANUAL, when there are any). |
 | `missing` | Lists the NOT_FOUND and MANUAL tracks (name, artists, album, and a link for YouTube Music sources). `--errors` also lists tracks with a recorded error. |
 
-Run them as `uv run cli-migrator <command> [options]`.
+Run them as `uv run cli-migrator <command> [options]`, or add `--help` to a command to see its options.
 
-**Filters** (`export`, `migrate`, `retry-missing`, `status`, `missing`): `--name/-n` and `--id/-i`, repeatable; using both is a union; no filter means all playlists. **`export` without a filter exports every playlist in your account.**
+### Options
 
-**Other options**
-- `--from spotify|ytmusic` and `--to ytmusic|spotify`: the direction. Giving one is enough; `export` and `playlists` take only `--from`.
-- `--db path.duckdb` (or `MIGRATION_DB` in `.env`): database file.
-- `--allow-video-audio` (`migrate`, `retry-missing`): fall back to video audio when no song or album match exists. Off by default.
-- `--batch-size` (default 50) and `--privacy PRIVATE|UNLISTED|PUBLIC` (default `PRIVATE`; Spotify treats UNLISTED as private): for `migrate` and `retry-missing`.
+| Option | Commands | Meaning |
+|---|---|---|
+| `--from spotify\|ytmusic` | all but `browser-auth-setup` | App to read from. Default: `spotify`, or the other app when only `--to` is given. |
+| `--to ytmusic\|spotify` | `migrate`, `retry-missing`, `status`, `missing` | App to write to. Default: the app that is not `--from`. |
+| `-n`, `--name`, `--names` | `export`, `migrate`, `retry-missing`, `status`, `missing` | Playlist name; repeat for several. |
+| `-i`, `--id`, `--ids` | same as `--name` | Playlist ID at the source app; repeat for several. |
+| `--db PATH` | `export`, `migrate`, `retry-missing`, `status`, `missing` | Database file. Default `data/migration.duckdb`, or `MIGRATION_DB`. |
+| `--reprocess` | `export` | Reopen MATCHED/NOT_FOUND tracks as PENDING. |
+| `--allow-video-audio` / `--no-video-audio` | `migrate`, `retry-missing` | To YouTube Music only: accept video audio when no song or album match exists. Off by default. |
+| `--batch-size N` | `migrate`, `retry-missing` | Tracks per add call, 1–100. Default 50. |
+| `--privacy PRIVATE\|UNLISTED\|PUBLIC` | `migrate`, `retry-missing` | Privacy of a new playlist. Default `PRIVATE`; Spotify treats `UNLISTED` as private. |
+| `--errors` | `missing` | Also list tracks with a recorded error. |
+| `--file PATH` | `browser-auth-setup` | Read the copied headers from a file instead of pasting them. |
+
+`--name` and `--id` together are a union. With neither, every playlist is included, so **`export` without them exports every playlist in your account.**
 
 **Track statuses:** `PENDING` (exported, not searched) → `MATCHED` (found, not yet added) or `NOT_FOUND` → `ADDED`, or `MANUAL` (a video to add by hand). `match_source` tells how it was found: `SONG` or `VIDEO_AUDIO`.
 
@@ -175,8 +189,10 @@ Run them as `uv run cli-migrator <command> [options]`.
 
 | Symptom | Cause / fix |
 |---|---|
-| `Expecting value: line 1 column 1 (char 0)` | Invalid or expired `browser.json` (YouTube answers HTTP 400/HTML). Regenerate it following setup step 3, removing the listed headers before pasting. |
-| "No playlist matches the given filters" | The name differs from Spotify (accents and typos matter; case and surrounding spaces do not). Run `playlists`, or use `--id`. |
+| `Expecting value: line 1 column 1 (char 0)` | Invalid or expired `browser.json` (YouTube answers HTTP 400/HTML). Run `browser-auth-setup` again (setup step 3). |
+| "No playlist matches the given filters" | The name differs from the one at the source app (accents and typos matter; case and surrounding spaces do not). Run `playlists`, or use `--id`. |
+| "YT Music refused the request" or `Auth file 'browser.json' not found` | Run `browser-auth-setup` (setup step 3). |
+| "Spotify rate limit reached" | Progress is saved. Run the same command again later. |
 | `INVALID_CLIENT` / redirect URI error from Spotify | The redirect URI in `.env` and in the dashboard must be identical (`http://127.0.0.1:8888/callback`). |
 | "File is already open in …" (DuckDB) | Another process (a running command, DB client or the DuckDB CLI) holds the database. Close it. |
 | Tracks with `error_message` and status `PENDING` | Temporary error; run `migrate` again. |
