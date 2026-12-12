@@ -42,36 +42,36 @@ def search_tracks(
 def push_playlist(
     db: Database, dest: Destination, pl: dict, batch_size: int, privacy: str, log: Log
 ) -> None:
-    pid = pl["spotify_playlist_id"]
+    pid = pl["playlist_id"]
     tracks = db.get_tracks(pid, ["MATCHED"])
     if not tracks:
         return
-    yt_id = pl["yt_playlist_id"]
-    if yt_id is None:  # only create if it does not exist yet
+    dest_id = pl["dest_playlist_id"]
+    if dest_id is None:  # only create if it does not exist yet
         try:
-            yt_id = dest.create_playlist(pl["name"], pl["description"], privacy)
+            dest_id = dest.create_playlist(pl["name"], pl["description"], privacy)
         except Exception as e:
             log(f"  ! failed to create playlist '{pl['name']}': {e}")
             for t in tracks:
                 db.set_error(pid, t["track_order"], f"create playlist: {e}")
             return
-        db.set_yt_playlist(pid, yt_id)
-        log(f"  {dest.label} playlist created: {yt_id}")
+        db.set_dest_playlist(pid, dest_id)
+        log(f"  {dest.label} playlist created: {dest_id}")
 
     # A destination may reject a whole batch if any track is already in the playlist, so skip those.
-    present = {t["yt_video_id"] for t in db.get_tracks(pid, ["ADDED"])}
-    if pl["yt_playlist_id"] is not None:  # existing playlist: also trust what is really there
+    present = {t["dest_track_id"] for t in db.get_tracks(pid, ["ADDED"])}
+    if pl["dest_playlist_id"] is not None:  # existing playlist: also trust what is really there
         try:
-            present |= dest.playlist_track_ids(yt_id)
+            present |= dest.playlist_track_ids(dest_id)
         except Exception as e:
             log(f"  ! could not read the {dest.label} playlist ({e}); using local state only")
 
     for n, chunk in enumerate(batched(tracks, batch_size), 1):
         todo, dupes = [], []
         for t in chunk:
-            vid = t["yt_video_id"]
-            if vid in present or any(vid == x["yt_video_id"] for x in todo):
-                dupes.append(t)  # same video already in the playlist (e.g. repeated Spotify track)
+            vid = t["dest_track_id"]
+            if vid in present or any(vid == x["dest_track_id"] for x in todo):
+                dupes.append(t)  # same ID already in the playlist (e.g. repeated source track)
             else:
                 todo.append(t)
         if dupes:
@@ -82,18 +82,18 @@ def push_playlist(
             continue
         log(f"  Adding batch {n} ({len(todo)} track(s)) to {dest.label}...")
         try:
-            dest.add_tracks(yt_id, [t["yt_video_id"] for t in todo])
+            dest.add_tracks(dest_id, [t["dest_track_id"] for t in todo])
             db.mark_added(pid, [t["track_order"] for t in todo])
-            present.update(t["yt_video_id"] for t in todo)
+            present.update(t["dest_track_id"] for t in todo)
             for t in todo:
                 log(f"  + #{t['track_order'] + 1} {', '.join(t['artists'])} - {t['track_name']}")
         except Exception as batch_err:
             log(f"  ! batch failed ({batch_err}); retrying track by track")
             for t in todo:
                 try:
-                    dest.add_tracks(yt_id, [t["yt_video_id"]])
+                    dest.add_tracks(dest_id, [t["dest_track_id"]])
                     db.mark_added(pid, [t["track_order"]])
-                    present.add(t["yt_video_id"])
+                    present.add(t["dest_track_id"])
                     log(f"  + #{t['track_order'] + 1} {', '.join(t['artists'])} - {t['track_name']}")
                 except DuplicateTrackError:  # same song already there under another ID
                     _mark_duplicates(db, dest, pid, [t])
@@ -114,5 +114,5 @@ def process_playlist(
     batch_size: int, privacy: str, log: Log,
 ) -> None:
     statuses = ["PENDING", "NOT_FOUND"] if retry_not_found else ["PENDING"]
-    search_tracks(db, dest, pl["spotify_playlist_id"], statuses, log)
-    push_playlist(db, dest, db.get_playlist(pl["spotify_playlist_id"]), batch_size, privacy, log)
+    search_tracks(db, dest, pl["playlist_id"], statuses, log)
+    push_playlist(db, dest, db.get_playlist(pl["playlist_id"]), batch_size, privacy, log)

@@ -160,8 +160,8 @@ def retry_missing(
 def status(db: DbOpt = Path(DEFAULT_DB), names: NamesOpt = None, ids: IdsOpt = None) -> None:
     """Show the per-playlist summary."""
     database = _db(db)
-    keep = {p["spotify_playlist_id"] for p in select_playlists(database.list_playlists(), names or [], ids or [])}
-    _print_summary([r for r in database.summary() if r["spotify_playlist_id"] in keep])
+    keep = {p["playlist_id"] for p in select_playlists(database.list_playlists(), names or [], ids or [])}
+    _print_summary([r for r in database.summary() if r["playlist_id"] in keep])
 
 
 @app.command()
@@ -181,7 +181,7 @@ def missing(
         table.add_column(col)
     count = 0
     for pl in selected:
-        for t in database.get_tracks(pl["spotify_playlist_id"], ["NOT_FOUND", "PENDING"]):
+        for t in database.get_tracks(pl["playlist_id"], ["NOT_FOUND", "PENDING"]):
             if t["status"] == "NOT_FOUND":
                 reason = "NOT_FOUND"
             elif errors and t["error_message"]:

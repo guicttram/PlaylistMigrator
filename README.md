@@ -174,9 +174,9 @@ Run them as `uv run cli-migrator <command> [options]`.
 - **Name normalization:** track names are reduced to plain words (lowercase, no accents, apostrophes dropped, every other special character becomes a space, single spaces between words), e.g. `Wouldn't Change a Thing - From "Camp Rock 2"` → `wouldnt change a thing from camp rock 2`. The same normalization is applied to YT Music titles, and the name part matches when the word strings are equal (also after dropping `(...)`, `feat.` and ` - suffix` parts).
 - **Query variants:** YT Music ranks differently per phrasing, so `songs` is searched with up to three queries before giving up: `artist + name words`, `name words only`, and the raw Spotify text.
 - **Album lookup:** if `songs` finds nothing, the album is searched (`filter=albums`, title similarity ≥ 0.85 and matching artist), opened, and its tracks are scored with the same rules. YT Music search sometimes never returns a track that its album page lists. Results count as `SONG`. Costs 2 extra calls per unmatched track (cached per album).
-- **Idempotency:** upsert by `(playlist, track_order)`. If the track at a position changed on Spotify its state goes back to PENDING; if it is the same track, `yt_video_id`/`match_source`/`status` are preserved.
+- **Idempotency:** upsert by `(source, playlist, track_order)`. If the track at a position changed at the source its state goes back to PENDING; if it is the same track, its match and status are preserved.
 - **Errors** are stored per track in `error_message`; a failed batch is retried track by track.
-- Local files are stored (no `spotify_track_id`) and searched by name/artist; null items and episodes are skipped.
+- Local files are stored (no `track_id`) and searched by name/artist; null items and episodes are skipped.
 
 ## Querying DuckDB
 
@@ -184,34 +184,40 @@ The database is the file `data/migration.duckdb` (or `MIGRATION_DB`). Close othe
 
 ### Tables
 
-**`playlists`** — one row per Spotify playlist.
+What was read from the source (`playlists`, `tracks`) is kept apart from the state per destination (`targets`, `matches`). `source` is `spotify` and `destination` is `ytmusic` today.
 
-| Column | Meaning |
-|---|---|
-| `spotify_playlist_id` (PK) | Spotify playlist ID |
-| `name`, `description` | Name and description |
-| `yt_playlist_id` | ID of the YT Music playlist (`NULL` until created) |
-| `exported_at` / `migrated_at` | Last `export` / last successful add |
-| `created_at`, `updated_at` | Bookkeeping |
+**`playlists`**, key `(source, playlist_id)`: `name`, `description`, `exported_at`, `created_at`, `updated_at`.
 
-**`playlist_tracks`** — one row per track, key `(spotify_playlist_id, track_order)`.
+**`tracks`**, key `(source, playlist_id, track_order)`.
 
 | Column | Meaning |
 |---|---|
 | `track_order` | Position in the playlist (0-based) |
-| `spotify_track_id` | Track ID (`NULL` for local files) |
-| `track_name`, `artists_json`, `album_name`, `duration_ms` | Spotify metadata (`artists_json` is a JSON array) |
-| `yt_video_id` | Video/track chosen on YT Music |
+| `track_id` | Track ID at the source (`NULL` for local files) |
+| `track_name`, `artists_json`, `album_name`, `duration_ms` | Source metadata (`artists_json` is a JSON array) |
+| `isrc` | Recording code, when the source provides it |
+| `kind` | Source item type, for sources that have several |
+| `removed` | No longer in the source playlist, kept because it was already added |
+
+**`targets`**, key `(source, playlist_id, destination)`: `dest_playlist_id` (`NULL` until created), `migrated_at` (last successful add).
+
+**`matches`**, key `(source, playlist_id, track_order, destination)`. A track with no row here is `PENDING`.
+
+| Column | Meaning |
+|---|---|
+| `dest_track_id` | Track chosen at the destination |
 | `match_source` | `NONE`, `SONG` or `VIDEO_AUDIO` |
-| `status` | `PENDING` → `MATCHED` / `NOT_FOUND` → `ADDED` |
+| `status` | `PENDING` → `MATCHED` / `NOT_FOUND` → `ADDED` (`MANUAL` is reserved for items to resolve by hand) |
 | `error_message` | Last error for the track, if any |
+
+A database created by an earlier version is converted automatically the first time it is opened. A copy of the old file is saved next to it (`*.bak`); older versions of the tool cannot read the converted database.
 
 ### How to query
 
 With the project's Python (nothing to install beyond `uv sync`):
 
 ```powershell
-uv run python -c "import duckdb; duckdb.connect('data/migration.duckdb', read_only=True).sql('SELECT status, count(*) FROM playlist_tracks GROUP BY 1').show()"
+uv run python -c "import duckdb; duckdb.connect('data/migration.duckdb', read_only=True).sql('SELECT status, count(*) FROM matches GROUP BY 1').show()"
 ```
 
 Or with the DuckDB CLI, if installed (https://duckdb.org/docs/installation): `duckdb data/migration.duckdb -readonly`, then type SQL.
@@ -219,37 +225,43 @@ Or with the DuckDB CLI, if installed (https://duckdb.org/docs/installation): `du
 ### Useful queries
 
 ```sql
--- playlists and whether they were created on YT Music
-SELECT name, yt_playlist_id, exported_at, migrated_at FROM playlists;
+-- playlists and whether they were created at the destination
+SELECT p.name, g.destination, g.dest_playlist_id, p.exported_at, g.migrated_at
+FROM playlists p LEFT JOIN targets g USING (source, playlist_id);
 
 -- count by status
-SELECT status, match_source, count(*) AS n FROM playlist_tracks GROUP BY ALL ORDER BY n DESC;
+SELECT status, match_source, count(*) AS n FROM matches GROUP BY ALL ORDER BY n DESC;
 
 -- NOT_FOUND tracks of one playlist
 SELECT t.track_order, t.track_name, t.artists_json, t.album_name
-FROM playlist_tracks t JOIN playlists p USING (spotify_playlist_id)
-WHERE p.name = 'Playlist Name' AND t.status = 'NOT_FOUND'
+FROM matches m
+JOIN tracks t USING (source, playlist_id, track_order)
+JOIN playlists p USING (source, playlist_id)
+WHERE p.name = 'Playlist Name' AND m.status = 'NOT_FOUND'
 ORDER BY t.track_order;
 
 -- tracks with a recorded error
-SELECT track_name, status, error_message FROM playlist_tracks WHERE error_message IS NOT NULL;
+SELECT t.track_name, m.status, m.error_message
+FROM matches m JOIN tracks t USING (source, playlist_id, track_order)
+WHERE m.error_message IS NOT NULL;
 
 -- tracks accepted via the video fallback (worth a manual check)
-SELECT track_name, artists_json, 'https://music.youtube.com/watch?v=' || yt_video_id AS link
-FROM playlist_tracks WHERE match_source = 'VIDEO_AUDIO';
+SELECT t.track_name, t.artists_json, 'https://music.youtube.com/watch?v=' || m.dest_track_id AS link
+FROM matches m JOIN tracks t USING (source, playlist_id, track_order)
+WHERE m.match_source = 'VIDEO_AUDIO';
 
 -- artists (expanding the JSON)
-SELECT track_name, unnest(from_json(artists_json, '["VARCHAR"]')) AS artist FROM playlist_tracks LIMIT 20;
+SELECT track_name, unnest(from_json(artists_json, '["VARCHAR"]')) AS artist FROM tracks LIMIT 20;
 
 -- export to CSV
-COPY (SELECT * FROM playlist_tracks) TO 'tracks.csv' (HEADER, DELIMITER ',');
+COPY (SELECT * FROM tracks LEFT JOIN matches USING (source, playlist_id, track_order)) TO 'tracks.csv' (HEADER, DELIMITER ',');
 ```
 
 To fix a state by hand, e.g. reopen one track for a new search (with the database closed to other commands):
 
 ```sql
-UPDATE playlist_tracks SET status='PENDING', match_source='NONE', yt_video_id=NULL, error_message=NULL
-WHERE spotify_playlist_id='<id>' AND track_order=12 AND status <> 'ADDED';
+DELETE FROM matches
+WHERE playlist_id = '<id>' AND track_order = 12 AND status <> 'ADDED';
 ```
 
 ## License

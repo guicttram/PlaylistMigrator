@@ -55,7 +55,7 @@ def test_repeated_track_and_video_already_in_playlist_do_not_fail_the_batch():
 
     # video already on YT Music from an interrupted earlier run (playlist exists remotely)
     db.upsert_playlist_with_tracks({"id": "q", "name": "Q", "description": None}, [song])
-    db.set_yt_playlist("q", "YTQ")
+    db.set_dest_playlist("q", "YTQ")
     yt.remote = {"v1"}
     run(db, yt, "q")
     assert yt.added == [["v1"]]  # nothing new was sent

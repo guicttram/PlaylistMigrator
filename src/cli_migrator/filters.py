@@ -13,7 +13,7 @@ def select_playlists(
     names: Sequence[str] = (),
     ids: Sequence[str] = (),
     *,
-    id_key: str = "spotify_playlist_id",
+    id_key: str = "playlist_id",
     name_key: str = "name",
 ) -> list[dict]:
     """No filters -> all playlists. With filters -> those matching ANY id OR name."""

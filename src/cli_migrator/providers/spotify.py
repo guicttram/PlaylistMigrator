@@ -51,6 +51,7 @@ def parse_entry(entry: dict | None) -> dict | None:
         "artists": [a["name"] for a in t.get("artists") or [] if a and a.get("name")],
         "album": (t.get("album") or {}).get("name"),
         "duration_ms": t.get("duration_ms") or None,
+        "isrc": (t.get("external_ids") or {}).get("isrc"),
         "is_local": is_local,
     }
 
