@@ -16,7 +16,7 @@ Spotify ──export──▶ DuckDB (PENDING) ──migrate──▶ YouTube Mu
 ## Requirements
 
 - Python 3.11+ and [uv](https://docs.astral.sh/uv/) (or plain `pip`).
-- A Spotify account and a free Spotify developer app (client ID and secret).
+- A **Spotify Premium** account and a Spotify developer app (client ID and secret). Spotify [requires the owner of the app to have Premium](https://developer.spotify.com/documentation/web-api/concepts/access-tiers), in both migration directions.
 - A YouTube Music account, logged in on a desktop browser (Chrome, Edge or Firefox).
 - Works on Windows, Linux and WSL. Examples use PowerShell-friendly commands; on Linux/macOS replace `copy` with `cp`.
 
@@ -86,7 +86,7 @@ uv run cli-migrator playlists
 ```
 
 - The first command should print a song title. If not, redo step 3.
-- The second opens your browser once so you can **authorize Spotify**, then lists your playlists. The login is cached in `.cache-spotify`.
+- The second opens your browser once so you can **authorize Spotify**, then lists your playlists. The login is cached in `.cache-spotify`. Spotify [expires it after 6 months](https://developer.spotify.com/documentation/web-api/concepts/refresh-tokens); the browser then opens again.
 
 > **Never commit or share** `.env`, `browser.json` or `.cache-spotify`: they contain your credentials and session cookies. They are already in `.gitignore`.
 
@@ -142,7 +142,7 @@ uv run cli-migrator migrate --to spotify -n "Playlist Name"
 uv run cli-migrator missing --to spotify -n "Playlist Name"
 ```
 
-The first `migrate --to spotify` opens your browser again: writing playlists needs extra Spotify permissions (`playlist-modify-private`, `playlist-modify-public`). Spotify requires the owner of the developer app to have Premium.
+The first `migrate --to spotify` opens your browser again: writing playlists needs extra Spotify permissions (`playlist-modify-private`, `playlist-modify-public`).
 
 Only **official YouTube Music songs** are searched on Spotify. Videos (user uploads and music videos) have channel names as artists and free-form titles, so they are marked `MANUAL` and listed by `missing` with a link, for you to add by hand. One exception: a track that this tool previously copied from Spotify goes back to its original Spotify track, even if it was matched to a video.
 

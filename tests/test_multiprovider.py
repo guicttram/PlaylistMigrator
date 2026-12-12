@@ -1,12 +1,19 @@
 import pytest
 import spotipy
+from spotipy.cache_handler import MemoryCacheHandler
+from spotipy.oauth2 import SpotifyOauthError
 from typer.testing import CliRunner
 
 from cli_migrator.cli import _route, app
 from cli_migrator.db import Database
 from cli_migrator.matching import Track
 from cli_migrator.providers.base import RateLimitError
-from cli_migrator.providers.spotify import SpotifyDestination, score_spotify, to_candidate
+from cli_migrator.providers.spotify import (
+    SpotifyDestination,
+    _ReauthorizingOAuth,
+    score_spotify,
+    to_candidate,
+)
 from cli_migrator.providers.ytmusic import OFFICIAL_SONG, YTMusicSource, parse_item
 from cli_migrator.service import process_playlist
 
@@ -112,6 +119,22 @@ def test_rate_limit_stops_without_marking_tracks():
         run(db, SpotifyDestination(Limited()))
     [track] = db.get_tracks("p", ["PENDING"])
     assert track["error_message"] is None
+
+
+def test_expired_refresh_token_asks_for_a_new_authorization(monkeypatch):
+    def refresh(self, token):
+        raise SpotifyOauthError("expired", error=error)
+
+    monkeypatch.setattr(spotipy.oauth2.SpotifyOAuth, "refresh_access_token", refresh)
+    auth = _ReauthorizingOAuth(client_id="id", client_secret="secret", scope="a",
+                               redirect_uri="http://127.0.0.1:8888/callback",
+                               cache_handler=MemoryCacheHandler())
+    token = {"scope": "a", "expires_at": 0, "refresh_token": "r"}
+    error = "invalid_grant"
+    assert auth.validate_token(token) is None
+    error = "invalid_client"  # wrong credentials: authorizing again would not help
+    with pytest.raises(SpotifyOauthError):
+        auth.validate_token(token)
 
 
 def test_route_defaults_and_validation():

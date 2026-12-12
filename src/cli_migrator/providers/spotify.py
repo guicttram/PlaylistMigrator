@@ -8,7 +8,7 @@ from typing import Iterator
 
 import requests
 import spotipy
-from spotipy.oauth2 import SpotifyOAuth
+from spotipy.oauth2 import SpotifyOAuth, SpotifyOauthError
 
 from ..matching import Candidate, Match, Track, best_match, normalize, ratio, score_song
 from .base import RateLimitError
@@ -26,10 +26,27 @@ PAGE_PLAYLISTS = 50
 PAGE_TRACKS = 100
 
 
-def make_client() -> spotipy.Spotify:
+class _ReauthorizingOAuth(SpotifyOAuth):
+    """Spotify expires refresh tokens after 6 months; spotipy would fail with invalid_grant.
+    Treating that token as absent makes it open the browser to authorize again."""
+
+    def validate_token(self, token_info):
+        try:
+            return super().validate_token(token_info)
+        except SpotifyOauthError as e:
+            if e.error != "invalid_grant":
+                raise
+            return None
+
+
+def _auth(scope: str) -> SpotifyOAuth:
     # Reads SPOTIPY_CLIENT_ID / SPOTIPY_CLIENT_SECRET / SPOTIPY_REDIRECT_URI from the environment.
+    return _ReauthorizingOAuth(scope=scope, cache_path=".cache-spotify")
+
+
+def make_client() -> spotipy.Spotify:
     return spotipy.Spotify(
-        auth_manager=SpotifyOAuth(scope=SCOPES, cache_path=".cache-spotify"),
+        auth_manager=_auth(SCOPES),
         requests_timeout=20,
         retries=5,
     )
@@ -142,7 +159,7 @@ class SpotifyDestination:
     def __init__(self, client: spotipy.Spotify | None = None):
         # a plain session: spotipy's own retries would sleep for any Retry-After, silently
         self._sp = client or spotipy.Spotify(
-            auth_manager=SpotifyOAuth(scope=WRITE_SCOPES, cache_path=".cache-spotify"),
+            auth_manager=_auth(WRITE_SCOPES),
             requests_session=requests.Session(),
             requests_timeout=20,
         )
