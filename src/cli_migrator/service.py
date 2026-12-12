@@ -5,7 +5,7 @@ from typing import Callable, Iterator, Sequence
 
 from .db import Database
 from .matching import Track
-from .providers.base import Destination, DuplicateTrackError
+from .providers.base import Destination, DuplicateTrackError, RateLimitError
 
 Log = Callable[[str], None]
 
@@ -15,18 +15,35 @@ def batched(seq: Sequence, n: int) -> Iterator[Sequence]:
         yield seq[i : i + n]
 
 
+Searchable = Callable[[dict], bool]
+
+
 def search_tracks(
-    db: Database, dest: Destination, pid: str, statuses: Sequence[str], log: Log
+    db: Database, dest: Destination, pid: str, statuses: Sequence[str], log: Log,
+    searchable: Searchable = lambda row: True,
 ) -> None:
+    """Per track: reuse a pair from an earlier migration, else search, else leave it MANUAL."""
     rows = db.get_tracks(pid, statuses)
     if rows:
         log(f"  Searching {len(rows)} track(s) on {dest.label}...")
+    known = db.known_track_ids()
     for i, row in enumerate(rows, 1):
         order = row["track_order"]
         label = f"[{i}/{len(rows)}] #{order + 1} {', '.join(row['artists'])} - {row['track_name']}"
+        original = known.get(row["track_id"])
+        if original:
+            db.set_match(pid, order, "MATCHED", "SONG", original)
+            log(f"  ✓ {label}  ->  original track from an earlier migration")
+            continue
+        if not searchable(row):
+            db.set_match(pid, order, "MANUAL")
+            log(f"  ? {label}  ->  MANUAL (video: add it by hand)")
+            continue
         track = Track(row["track_name"], row["artists"], row["album_name"], row["duration_ms"])
         try:
             m = dest.find_match(track)
+        except RateLimitError:
+            raise  # every following call would fail too
         except Exception as e:  # per-track error: record it and move on
             db.set_error(pid, order, f"search: {e}")
             log(f"  ! {label}  ERROR: {e}")
@@ -50,6 +67,8 @@ def push_playlist(
     if dest_id is None:  # only create if it does not exist yet
         try:
             dest_id = dest.create_playlist(pl["name"], pl["description"], privacy)
+        except RateLimitError:
+            raise
         except Exception as e:
             log(f"  ! failed to create playlist '{pl['name']}': {e}")
             for t in tracks:
@@ -87,6 +106,8 @@ def push_playlist(
             present.update(t["dest_track_id"] for t in todo)
             for t in todo:
                 log(f"  + #{t['track_order'] + 1} {', '.join(t['artists'])} - {t['track_name']}")
+        except RateLimitError:
+            raise
         except Exception as batch_err:
             log(f"  ! batch failed ({batch_err}); retrying track by track")
             for t in todo:
@@ -98,6 +119,8 @@ def push_playlist(
                 except DuplicateTrackError:  # same song already there under another ID
                     _mark_duplicates(db, dest, pid, [t])
                     log(f"  = #{t['track_order'] + 1} {t['track_name']}  (same song already in the playlist)")
+                except RateLimitError:
+                    raise
                 except Exception as e:
                     db.set_error(pid, t["track_order"], f"add: {e}")
                     log(f"  ! #{t['track_order'] + 1} {t['track_name']}  ADD ERROR: {e}")
@@ -111,8 +134,8 @@ def _mark_duplicates(db: Database, dest: Destination, pid: str, dupes: Sequence[
 
 def process_playlist(
     db: Database, dest: Destination, pl: dict, *, retry_not_found: bool,
-    batch_size: int, privacy: str, log: Log,
+    batch_size: int, privacy: str, log: Log, searchable: Searchable = lambda row: True,
 ) -> None:
     statuses = ["PENDING", "NOT_FOUND"] if retry_not_found else ["PENDING"]
-    search_tracks(db, dest, pl["playlist_id"], statuses, log)
+    search_tracks(db, dest, pl["playlist_id"], statuses, log, searchable)
     push_playlist(db, dest, db.get_playlist(pl["playlist_id"]), batch_size, privacy, log)

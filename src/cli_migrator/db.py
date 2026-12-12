@@ -316,6 +316,18 @@ class Database:
             [self.destination, self.destination, self.destination, self.source, *params],
         )
 
+    def known_track_ids(self) -> dict[str, str]:
+        """Pairs from migrations in the opposite direction: ID here -> ID at the destination."""
+        return dict(
+            self.con.execute(
+                "SELECT m.dest_track_id, t.track_id FROM matches m"
+                " JOIN tracks t USING (source, playlist_id, track_order)"
+                " WHERE m.source = ? AND m.destination = ? AND m.status IN ('MATCHED', 'ADDED')"
+                " AND m.dest_track_id IS NOT NULL AND t.track_id IS NOT NULL",
+                [self.destination, self.source],
+            ).fetchall()
+        )
+
     # ---------------------------------------------------------------- writes
     def set_match(
         self, pid: str, order: int, status: str, source: str = "NONE",

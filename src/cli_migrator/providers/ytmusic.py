@@ -1,15 +1,20 @@
-"""Thin wrapper over ytmusicapi (search, playlist creation, batch add)."""
+"""YT Music as source and destination, via ytmusicapi."""
 from __future__ import annotations
 
 import json
 import time
 from pathlib import Path
+from typing import Iterator
 
 from ytmusicapi import YTMusic
 
 from ..matching import Match, Track
 from .base import DuplicateTrackError
 from .ytmusic_search import find_match
+
+
+OFFICIAL_SONG = "MUSIC_VIDEO_TYPE_ATV"  # catalog track; other types are videos
+EPISODES_PLAYLIST = "SE"
 
 
 class YTError(RuntimeError):
@@ -59,6 +64,13 @@ class YTMusicClient:
             self._cache[key] = self._retry(self._yt.get_album, browse_id)
         return self._cache[key]
 
+    def library_playlists(self) -> list[dict]:
+        return self._retry(self._yt.get_library_playlists, limit=None)
+
+    def playlist_items(self, playlist_id: str) -> list[dict]:
+        data = self._retry(self._yt.get_playlist, playlist_id, limit=None)
+        return data.get("tracks") or []
+
     def create_playlist(self, title: str, description: str | None, privacy: str = "PRIVATE") -> str:
         res = self._yt.create_playlist(
             title, description or "Migrated from Spotify", privacy_status=privacy
@@ -69,8 +81,7 @@ class YTMusicClient:
 
     def playlist_video_ids(self, playlist_id: str) -> set[str]:
         """All video IDs currently in a YT Music playlist."""
-        data = self._retry(self._yt.get_playlist, playlist_id, limit=None)
-        return {t["videoId"] for t in data.get("tracks") or [] if t.get("videoId")}
+        return {t["videoId"] for t in self.playlist_items(playlist_id) if t.get("videoId")}
 
     def add_videos(self, playlist_id: str, video_ids: list[str]) -> None:
         res = self._yt.add_playlist_items(playlist_id, video_ids, duplicates=False)
@@ -99,3 +110,43 @@ class YTMusicDestination:
 
     def add_tracks(self, playlist_id: str, track_ids: list[str]) -> None:
         self._client.add_videos(playlist_id, track_ids)
+
+
+def parse_item(item: dict | None) -> dict | None:
+    """Converts a ytmusicapi playlist item into a plain track dict; None for empty entries."""
+    if not item or not item.get("title"):
+        return None
+    seconds = item.get("duration_seconds")
+    return {
+        "id": item.get("videoId"),
+        "name": item["title"],
+        "artists": [a["name"] for a in item.get("artists") or [] if a and a.get("name")],
+        "album": (item.get("album") or {}).get("name"),
+        "duration_ms": seconds * 1000 if seconds else None,
+        "kind": item.get("videoType"),
+    }
+
+
+class YTMusicSource:
+    label = "YT Music"
+
+    def __init__(self, client: YTMusicClient):
+        self._client = client
+
+    @staticmethod
+    def is_searchable(track: dict) -> bool:
+        """Videos carry channel names as artists and free-form titles."""
+        return track.get("kind") == OFFICIAL_SONG
+
+    def iter_playlists(self) -> Iterator[dict]:
+        for p in self._client.library_playlists():
+            if p.get("playlistId") and p["playlistId"] != EPISODES_PLAYLIST:
+                yield {
+                    "id": p["playlistId"],
+                    "name": p.get("title") or "",
+                    "description": p.get("description") or None,
+                    "tracks_total": p.get("count"),
+                }
+
+    def iter_tracks(self, playlist_id: str) -> Iterator[dict]:
+        return filter(None, map(parse_item, self._client.playlist_items(playlist_id)))

@@ -1,6 +1,6 @@
-# cli-migrator — Spotify → YouTube Music
+# cli-migrator — Spotify ↔ YouTube Music
 
-Command-line tool that copies your Spotify playlists to YouTube Music.
+Command-line tool that copies playlists between Spotify and YouTube Music. Spotify → YouTube Music is the default; see [the other direction](#youtube-music--spotify).
 
 - Reads playlists and tracks through the **official Spotify API** (no scraping).
 - Finds each track on YouTube Music: official songs first, then the album page, then (optionally) video audio.
@@ -131,27 +131,45 @@ Then open YouTube Music → **Library → Playlists** and check the new (private
 
 Migrating more playlists later is just steps 1–5 again; the setup is not repeated. Running a command twice is harmless: tracks already `ADDED` are never sent again and the YouTube Music playlist is not created twice.
 
+## YouTube Music → Spotify
+
+The same commands, with `--from ytmusic` to read and `--to spotify` to write:
+
+```powershell
+uv run cli-migrator playlists --from ytmusic
+uv run cli-migrator export --from ytmusic -n "Playlist Name"
+uv run cli-migrator migrate --to spotify -n "Playlist Name"
+uv run cli-migrator missing --to spotify -n "Playlist Name"
+```
+
+The first `migrate --to spotify` opens your browser again: writing playlists needs extra Spotify permissions (`playlist-modify-private`, `playlist-modify-public`). Spotify requires the owner of the developer app to have Premium.
+
+Only **official YouTube Music songs** are searched on Spotify. Videos (user uploads and music videos) have channel names as artists and free-form titles, so they are marked `MANUAL` and listed by `missing` with a link, for you to add by hand. One exception: a track that this tool previously copied from Spotify goes back to its original Spotify track, even if it was matched to a video.
+
+If Spotify's rate limit is reached, the run stops with a message and keeps its progress; run the same command again later.
+
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `playlists` | Lists your Spotify playlists (name, ID, track count). Use it to copy the exact name for `-n`. |
-| `export` | Reads Spotify (paginated) and upserts playlists and tracks into DuckDB. `--reprocess` reopens MATCHED/NOT_FOUND tracks as PENDING (ADDED is never touched). |
+| `playlists` | Lists your playlists on Spotify, or on the app given by `--from` (name, ID, track count). Use it to copy the exact name for `-n`. |
+| `export` | Reads the source app and upserts playlists and tracks into DuckDB. `--reprocess` reopens MATCHED/NOT_FOUND tracks as PENDING (ADDED is never touched). |
 | `migrate` | Searches PENDING tracks, creates the playlist if it does not exist yet, adds tracks in batches of 50. |
 | `retry-missing` | Re-evaluates NOT_FOUND and PENDING tracks (optionally with the video fallback) and adds the new matches. |
-| `status` | Table: total, SONG, VIDEO_AUDIO, ADDED, NOT_FOUND, PENDING. |
-| `missing` | Lists the NOT_FOUND tracks (name, artists, album). `--errors` also lists tracks with a recorded error. |
+| `status` | Table: total, SONG, VIDEO_AUDIO, ADDED, NOT_FOUND, PENDING (and MANUAL, when there are any). |
+| `missing` | Lists the NOT_FOUND and MANUAL tracks (name, artists, album, and a link for YouTube Music sources). `--errors` also lists tracks with a recorded error. |
 
 Run them as `uv run cli-migrator <command> [options]`.
 
 **Filters** (`export`, `migrate`, `retry-missing`, `status`, `missing`): `--name/-n` and `--id/-i`, repeatable; using both is a union; no filter means all playlists. **`export` without a filter exports every playlist in your account.**
 
 **Other options**
+- `--from spotify|ytmusic` and `--to ytmusic|spotify`: the direction. Giving one is enough; `export` and `playlists` take only `--from`.
 - `--db path.duckdb` (or `MIGRATION_DB` in `.env`): database file.
 - `--allow-video-audio` (`migrate`, `retry-missing`): fall back to video audio when no song or album match exists. Off by default.
-- `--batch-size` (default 50) and `--privacy PRIVATE|UNLISTED|PUBLIC` (default `PRIVATE`): for `migrate` and `retry-missing`.
+- `--batch-size` (default 50) and `--privacy PRIVATE|UNLISTED|PUBLIC` (default `PRIVATE`; Spotify treats UNLISTED as private): for `migrate` and `retry-missing`.
 
-**Track statuses:** `PENDING` (exported, not searched) → `MATCHED` (found, not yet added) or `NOT_FOUND` → `ADDED`. `match_source` tells how it was found: `SONG` or `VIDEO_AUDIO`.
+**Track statuses:** `PENDING` (exported, not searched) → `MATCHED` (found, not yet added) or `NOT_FOUND` → `ADDED`, or `MANUAL` (a video to add by hand). `match_source` tells how it was found: `SONG` or `VIDEO_AUDIO`.
 
 ## Troubleshooting
 
@@ -166,7 +184,7 @@ Run them as `uv run cli-migrator <command> [options]`.
 | Spotify opens no browser (WSL/headless) | Copy the URL printed in the terminal into any browser; after authorizing, paste the redirect URL back into the terminal. |
 
 ## Tests
-`uv run pytest` (matcher, DuckDB/idempotency and an end-to-end flow with a fake YT Music client — no network).
+`uv run pytest` (matcher, DuckDB/idempotency and an end-to-end flow with fake clients — no network).
 
 ## Design decisions
 - **Video fallback is off by default.** It only runs with `--allow-video-audio`, and only when both `songs` and the album lookup found nothing. It rejects duration differences above 15 s and terms such as live/mix/karaoke/full album/"N hours" (unless already in the original title), requires the artist in the channel/title, and favors "audio" and "- Topic" channels.
@@ -184,7 +202,7 @@ The database is the file `data/migration.duckdb` (or `MIGRATION_DB`). Close othe
 
 ### Tables
 
-What was read from the source (`playlists`, `tracks`) is kept apart from the state per destination (`targets`, `matches`). `source` is `spotify` and `destination` is `ytmusic` today.
+What was read from the source (`playlists`, `tracks`) is kept apart from the state per destination (`targets`, `matches`). `source` and `destination` are `spotify` or `ytmusic`.
 
 **`playlists`**, key `(source, playlist_id)`: `name`, `description`, `exported_at`, `created_at`, `updated_at`.
 
@@ -207,7 +225,7 @@ What was read from the source (`playlists`, `tracks`) is kept apart from the sta
 |---|---|
 | `dest_track_id` | Track chosen at the destination |
 | `match_source` | `NONE`, `SONG` or `VIDEO_AUDIO` |
-| `status` | `PENDING` → `MATCHED` / `NOT_FOUND` → `ADDED` (`MANUAL` is reserved for items to resolve by hand) |
+| `status` | `PENDING` → `MATCHED` / `NOT_FOUND` → `ADDED` (`MANUAL`: a video to add by hand) |
 | `error_message` | Last error for the track, if any |
 
 A database created by an earlier version is converted automatically the first time it is opened. A copy of the old file is saved next to it (`*.bak`); older versions of the tool cannot read the converted database.
