@@ -208,7 +208,7 @@ requires-dist = [
     { name = "duckdb", specifier = ">=1.0" },
     { name = "python-dotenv", specifier = ">=1.0" },
     { name = "rich", specifier = ">=13" },
-    { name = "spotipy", specifier = ">=2.24" },
+    { name = "spotipy", specifier = ">=2.26" },
     { name = "typer", specifier = ">=0.12" },
     { name = "ytmusicapi", specifier = ">=1.8" },
 ]
